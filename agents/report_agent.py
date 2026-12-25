@@ -109,7 +109,20 @@ Rules:
     report["signal_breakdown"]   = signal["breakdown"]
     report["signal_explanation"] = signal["explanation"]
 
+    # ── 5. The verdict comes from the score, never from the LLM ──────────────
+    report["recommendation"] = verdict(signal["label"])
+    if signal["score"] is None:
+        report["confidence"] = "Low"
+        report["reasoning"] = signal["explanation"] + ". No buy or sell view is given."
+
     return {**state, "report": report, "valuation": valuation, "signal": signal}
+
+
+def verdict(label: str) -> str:
+    """Map a signal label to the report recommendation."""
+    if label == "INSUFFICIENT DATA":
+        return label
+    return label.replace("STRONG ", "")
 
 
 def _confidence(valuation: dict, sentiment: dict) -> str:

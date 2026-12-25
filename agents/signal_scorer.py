@@ -16,8 +16,7 @@ Final score → signal label + colour tier
 
 Fix (2026-10-23): removed the bias caused by the 20-pt valuation default when
 DCF is unavailable.  When DCF fails we now use a P/E fallback.  When even that
-is unavailable the valuation component is excluded and the score is rescaled
-to 100 from the remaining two components. Sentiment weight also reduced from 40
+is unavailable the result is INSUFFICIENT DATA. Sentiment weight also reduced from 40
 to 30 so a bullish LLM summary alone cannot push a stock into BUY territory.
 Momentum boosted to 30 so hard price data has more influence.
 """
@@ -189,7 +188,7 @@ def compute_signal_score(
             day_change_pts = 0
             try:
                 day_str = (financial_data.get("day_change_pct", "")
-                           or financial_data.get("change_pct", "")
+                           or financial_data.get("change_percent", "")
                            or "0%")
                 day_chg = _parse_pct(day_str)
                 if day_chg >= 2:
@@ -208,22 +207,23 @@ def compute_signal_score(
     except (ValueError, TypeError, AttributeError):
         pass
 
-    # ── TOTAL — rescale if valuation excluded ────────────────────────────────
-    val_available = val_pts is not None
-    if val_available:
-        assert val_pts is not None
-        raw_total = sentiment_pts + val_pts + momentum_pts
-        max_possible = 100
-        val_display = val_pts
-    else:
-        # Only sentiment (30) + momentum (30) = 60 max → rescale to 100
-        raw_total = sentiment_pts + momentum_pts
-        max_possible = 60
-        val_display = 0
+    # ── DATA GATE — no verdict without price data and a valuation ────────────
+    missing = []
+    if not momentum_computed:
+        missing.append("price and 52-week range")
+    if val_pts is None:
+        missing.append("valuation (no DCF or P/E)")
+    if missing:
+        return {
+            "score":            None,
+            "label":            "INSUFFICIENT DATA",
+            "tier":             "insufficient",
+            "breakdown":        {"sentiment": sentiment_pts, "valuation": 0, "momentum": 0},
+            "valuation_method": val_method,
+            "explanation":      "Insufficient data: missing " + " and ".join(missing),
+        }
 
-    # Rescale to 0–100
-    total = round(raw_total / max_possible * 100) if max_possible > 0 else 50
-    total = max(0, min(100, total))
+    total = max(0, min(100, sentiment_pts + val_pts + momentum_pts))
 
     if total >= 80:
         label, tier = "STRONG BUY",  "strong_buy"
@@ -239,9 +239,8 @@ def compute_signal_score(
     explanation = (
         f"Signal score {total}/100 — "
         f"Sentiment {sentiment_pts}/30, "
-        f"Valuation {val_display}/40 [{val_method}], "
+        f"Valuation {val_pts}/40 [{val_method}], "
         f"Momentum {momentum_pts}/30"
-        + ("" if val_available else " [valuation excluded — rescaled]")
     )
 
     return {
@@ -250,7 +249,7 @@ def compute_signal_score(
         "tier":             tier,
         "breakdown": {
             "sentiment": sentiment_pts,
-            "valuation": val_display,
+            "valuation": val_pts,
             "momentum":  momentum_pts,
         },
         "valuation_method": val_method,

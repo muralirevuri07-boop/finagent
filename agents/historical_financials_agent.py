@@ -101,9 +101,9 @@ def historical_financials_agent(state: dict) -> dict:
     sym = _fmp_symbol(ticker, market)
 
     # Fetch all three statements in parallel-ish (sequential, free tier)
-    income_raw    = _get(f"/income-statement/{sym}?period=annual&limit=10",       api_key)
-    balance_raw   = _get(f"/balance-sheet-statement/{sym}?period=annual&limit=10", api_key)
-    cashflow_raw  = _get(f"/cash-flow-statement/{sym}?period=annual&limit=10",     api_key)
+    income_raw    = _get(f"/income-statement?symbol={sym}&period=annual&limit=10",       api_key)
+    balance_raw   = _get(f"/balance-sheet-statement?symbol={sym}&period=annual&limit=10", api_key)
+    cashflow_raw  = _get(f"/cash-flow-statement?symbol={sym}&period=annual&limit=10",     api_key)
 
     if not income_raw and not balance_raw and not cashflow_raw:
         return {**state, "historical_financials": {"available": False, "reason": "No FMP data for this symbol"}}

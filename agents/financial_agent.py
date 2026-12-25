@@ -61,7 +61,7 @@ def _fetch_fmp_quote(symbol: str, api_key: str) -> dict:
     base = "https://financialmodelingprep.com/stable"
     headers = {"User-Agent": "FinAgent/1.0"}
     try:
-        url = f"{base}/quote/{symbol}?apikey={api_key}"
+        url = f"{base}/quote?symbol={symbol}&apikey={api_key}"
         req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=10) as resp:
             data = json.loads(resp.read().decode())
@@ -71,7 +71,7 @@ def _fetch_fmp_quote(symbol: str, api_key: str) -> dict:
 
         price   = q.get("price") or q.get("previousClose")
         prev    = q.get("previousClose") or price
-        chg_pct = q.get("changesPercentage")
+        chg_pct = q.get("changePercentage", q.get("changesPercentage"))
 
         return {
             "current_price":  round(float(price), 4) if price else 0,
@@ -98,17 +98,28 @@ def _fetch_fmp_price_history(symbol: str, api_key: str) -> list:
     base = "https://financialmodelingprep.com/stable"
     headers = {"User-Agent": "FinAgent/1.0"}
     try:
-        url = f"{base}/historical-price-eod/light/{symbol}?limit=30&apikey={api_key}"
+        url = f"{base}/historical-price-eod/light?symbol={symbol}&limit=30&apikey={api_key}"
         req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=10) as resp:
             data = json.loads(resp.read().decode())
         # FMP returns newest-first; reverse to oldest-first for charting
         if isinstance(data, list):
-            prices = [round(float(d["close"]), 4) for d in reversed(data) if d.get("close")]
+            prices = [round(float(d.get("close") or d.get("price")), 4) for d in reversed(data) if (d.get("close") or d.get("price"))]
             return prices
         return []
     except Exception:
         return []
+
+
+def previous_close(timestamps, closes, market_time, gmtoffset=0):
+    """Close of the last session before the one the current price belongs to."""
+    if not market_time:
+        return None
+    today = (market_time + gmtoffset) // 86400
+    for ts, close in zip(reversed(timestamps), reversed(closes)):
+        if close is not None and (ts + gmtoffset) // 86400 < today:
+            return close
+    return None
 
 
 def get_yahoo_chart(symbol):
@@ -131,7 +142,9 @@ def get_yahoo_chart(symbol):
 
         closes_clean  = clean(quotes.get("close",  []))
         price_history = [x for x in closes_clean if x is not None]
-        prev_close    = meta.get("chartPreviousClose", 0)
+        prev_close    = previous_close(result.get("timestamp", []), closes_clean,
+                                       meta.get("regularMarketTime"),
+                                       meta.get("gmtoffset", 0))
         current       = meta.get("regularMarketPrice", 0)
         change_pct    = (
             round(((current - prev_close) / prev_close) * 100, 2)
@@ -291,17 +304,21 @@ def _fetch_fmp_fundamentals(symbol: str, market: str) -> dict:
             return []
 
     # /profile — company info, market cap, beta, sector, PE, EPS, shares
-    profile_data = fmp_get(f"/profile/{fmp_sym}")
+    profile_data = fmp_get(f"/profile?symbol={fmp_sym}")
     profile = profile_data[0] if profile_data else {}
 
     # /key-metrics — margins, FCF, EV/EBITDA, revenue (TTM)
-    metrics_data = fmp_get(f"/key-metrics/{fmp_sym}?period=annual&limit=1")
+    metrics_data = fmp_get(f"/key-metrics?symbol={fmp_sym}&period=annual&limit=1")
     metrics = metrics_data[0] if metrics_data else {}
 
     # /income-statement for revenue history
-    is_data = fmp_get(f"/income-statement/{fmp_sym}?period=annual&limit=5")
+    is_data = fmp_get(f"/income-statement?symbol={fmp_sym}&period=annual&limit=5")
     # /cash-flow-statement for FCF history
-    cf_data = fmp_get(f"/cash-flow-statement/{fmp_sym}?period=annual&limit=5")
+    cf_data = fmp_get(f"/cash-flow-statement?symbol={fmp_sym}&period=annual&limit=5")
+    ratios_data = fmp_get(f"/ratios?symbol={fmp_sym}&period=annual&limit=1")
+    ratios = ratios_data[0] if ratios_data else {}
+    bs_data = fmp_get(f"/balance-sheet-statement?symbol={fmp_sym}&period=annual&limit=1")
+    balance = bs_data[0] if bs_data else {}
 
     if not profile:
         return {}
@@ -347,9 +364,9 @@ def _fetch_fmp_fundamentals(symbol: str, market: str) -> dict:
     beta            = profile.get("beta")
     sector          = profile.get("sector", "N/A")
     industry        = profile.get("industry", "N/A")
-    pe_ttm          = profile.get("pe")
-    eps_ttm         = profile.get("eps")
-    shares          = profile.get("sharesOutstanding") or profile.get("shares")
+    pe_ttm          = profile.get("pe") or ratios.get("priceToEarningsRatio")
+    eps_ttm         = profile.get("eps") or (is_data[0].get("epsDiluted") if is_data else None)
+    shares          = profile.get("sharesOutstanding") or profile.get("shares") or (is_data[0].get("weightedAverageShsOutDil") if is_data else None)
     price           = profile.get("price")
     ev              = profile.get("enterpriseValue") or metrics.get("enterpriseValue")
 
@@ -358,14 +375,14 @@ def _fetch_fmp_fundamentals(symbol: str, market: str) -> dict:
     gross_margin    = metrics.get("grossProfitMargin") or profile.get("grossProfitTTM") and None
     op_margin       = metrics.get("operatingProfitMargin") or metrics.get("operatingIncomePerShare") and None
     net_margin      = metrics.get("netProfitMargin")
-    ev_ebitda       = metrics.get("enterpriseValueOverEBITDA")
-    pb              = metrics.get("pbRatio") or profile.get("priceToBook")
-    forward_pe      = metrics.get("peRatio")  # annual key-metrics PE
+    ev_ebitda       = metrics.get("evToEBITDA") or ratios.get("enterpriseValueMultiple")
+    pb              = ratios.get("priceToBookRatio") or profile.get("priceToBook")
+    forward_pe      = None  # no forward estimate here; never reuse trailing P/E
     fwd_eps         = None  # FMP free tier doesn't reliably have forward EPS
     revenue_ttm     = profile.get("revenueTTM") or (is_data[0].get("revenue") if is_data else None)
     fcf_ttm         = profile.get("freeCashFlowTTM") or (cf_data[0].get("freeCashFlow") if cf_data else None)
-    total_cash      = profile.get("cash") or (cf_data[0].get("cashAtEndOfPeriod") if cf_data else None)
-    total_debt      = profile.get("totalDebt") or (is_data[0].get("totalDebt") if is_data else None)
+    total_cash      = balance.get("cashAndCashEquivalents") or (cf_data[0].get("cashAtEndOfPeriod") if cf_data else None)
+    total_debt      = balance.get("totalDebt")
     div_yield       = profile.get("lastDiv")  # FMP gives dividend amount, not yield — skip
 
     # Revenue/earnings growth (compare latest 2 years)
@@ -485,13 +502,13 @@ def _fetch_alpha_vantage_overview(symbol: str) -> dict:
             except Exception:
                 return "N/A"
 
-        return {
+        result = {
             "pe_ratio":         _av_safe("TrailingPE"),
             "forward_pe":       _av_safe("ForwardPE"),
             "price_to_book":    _av_safe("PriceToBookRatio"),
             "ev_to_ebitda":     _av_safe("EVToEBITDA"),
             "market_cap":       _av_large("MarketCapitalization"),
-            "enterprise_value": _av_large("EVToEBITDA"),  # AV doesn't expose EV directly
+            "enterprise_value": "N/A",  # AV does not expose enterprise value
             "eps_ttm":          _av_safe("EPS"),
             "eps_forward":      "N/A",
             "revenue_ttm":      _av_large("RevenueTTM"),
@@ -512,7 +529,7 @@ def _fetch_alpha_vantage_overview(symbol: str) -> dict:
             "shares_outstanding": _av_safe("SharesOutstanding"),
             "total_cash_raw":   0.0,
             "total_debt_raw":   0.0,
-            "current_price_raw": _av_safe("50DayMovingAverage") or 0.0,
+            "current_price_raw": 0.0,
             "company_name":     d.get("Name", ""),
             "exchange":         d.get("Exchange", ""),
         }
