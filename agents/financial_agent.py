@@ -464,7 +464,9 @@ def _fetch_alpha_vantage_overview(symbol: str) -> dict:
     if not api_key:
         return {}
     # Alpha Vantage uses plain ticker for US; for NSE/BSE strip suffix
-    av_sym = symbol.split(".")[0] if "." in symbol else symbol
+    if "." in symbol:  # non-US: the bare ticker can belong to a different US company
+        return {}
+    av_sym = symbol
 
     # ── Cache check ───────────────────────────────────────────────────────────
     cached = av_get(av_sym, "OVERVIEW")
