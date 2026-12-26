@@ -115,6 +115,7 @@ class CopilotState(BaseModel):
     question: str
     ticker: str
     market: str
+    screen_context: str = ""
     # Accumulated through pipeline
     sources: List[Source] = Field(default_factory=list)
     calculations: List[Calculation] = Field(default_factory=list)

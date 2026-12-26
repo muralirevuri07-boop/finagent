@@ -28,6 +28,7 @@ from agents.copilot.citation_validator import citation_validator_node
 # ── node: validate_input ──────────────────────────────────────────────────────
 
 MAX_QUESTION_LEN = 500
+MAX_SCREEN_LEN = 4000
 
 
 def validate_input(state: CopilotState) -> CopilotState:
@@ -133,6 +134,7 @@ def run_copilot(
     ticker: str,
     market: str,
     session_id: str | None = None,
+    screen_context: str = "",
 ) -> CopilotResponse:
     """
     Run the full copilot pipeline and return a CopilotResponse.
@@ -146,6 +148,7 @@ def run_copilot(
         question=question,
         ticker=ticker,
         market=market,
+        screen_context=(screen_context or "")[:MAX_SCREEN_LEN],
     ).model_dump()
 
     try:
